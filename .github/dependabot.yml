@@ -1,0 +1,8 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  # No docker entry yet: adding an image directory adds one, naming the
+  # directory (AGENTS.md, Add an image).

@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# check-image IMAGE_DIR LAYOUT
+#
+# Checks one image directory and the OCI image layout docker buildx built
+# from it, against the rules of AGENTS.md:
+#
+#  - every image IMAGE_DIR/Dockerfile names is pinned by digest
+#    (name:tag@sha256:...): the syntax directive, each FROM, and each
+#    COPY --from=, ADD --from= and RUN --mount=...,from=, unless it names an
+#    earlier stage, or FROM scratch;
+#  - LAYOUT's index.json names exactly one image index, whose blob is in the
+#    layout with that digest, holding an image for linux/amd64 and for
+#    linux/arm64 and nothing else, each manifest and config in the layout;
+#  - each image runs as a user other than root: its config sets User, and not
+#    to root or 0 (00 is 0).
+#
+# It removes the empty ingest directory buildx leaves in LAYOUT, so the
+# layout holds only oci-layout, index.json and blobs/sha256/. CI and the
+# build job of the Release workflow run it; it needs bash, jq and sha256sum.
+set -euo pipefail
+
+if [ "$#" -ne 2 ]; then
+  echo "usage: check-image IMAGE_DIR LAYOUT" >&2
+  exit 2
+fi
+dir="$1"
+layout="$2"
+fail() {
+  echo "check-image: ${dir}: $*" >&2
+  exit 1
+}
+
+dockerfile="${dir}/Dockerfile"
+[ -f "${dockerfile}" ] && [ ! -L "${dockerfile}" ] || fail "no Dockerfile"
+
+# The Dockerfile is read as BuildKit reads it: parser directives first, then
+# instructions, with comments dropped and continued lines joined. Every image
+# it names must be pinned, name:tag@sha256:<digest>: the # syntax= frontend,
+# each FROM, and each --from= of COPY and ADD and from= of a RUN --mount,
+# unless that names an earlier stage, by its name (case-insensitive) or its
+# index, or FROM scratch. An escape directive is not supported.
+pinned() {
+  [[ "$1" =~ ^[^@[:space:]]+:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]]
+}
+stages=()
+nfrom=0
+earlier() {
+  local ref="${1,,}" stage
+  if [[ "${ref}" =~ ^[0-9]+$ ]]; then
+    [ "${#ref}" -lt 5 ] && [ "$((10#${ref}))" -lt "${nfrom}" ]
+    return
+  fi
+  for stage in "${stages[@]}"; do
+    [ "${stage}" = "${ref}" ] && return 0
+  done
+  return 1
+}
+while read -r kind a b; do
+  case "${kind}" in
+    syntax)
+      pinned "${a}" || fail "# syntax=${a} is not pinned by digest (name:tag@sha256:...)"
+      ;;
+    escape)
+      fail "the escape directive is not supported"
+      ;;
+    from)
+      if [ "${a,,}" != scratch ] && ! earlier "${a}" && ! pinned "${a}"; then
+        fail "FROM ${a} is not pinned by digest (name:tag@sha256:...)"
+      fi
+      nfrom=$((nfrom + 1))
+      if [ -n "${b}" ]; then
+        stages+=("${b,,}")
+      fi
+      ;;
+    ref)
+      if ! earlier "${a}" && ! pinned "${a}"; then
+        fail "--from=${a} is neither an earlier stage nor pinned by digest (name:tag@sha256:...)"
+      fi
+      ;;
+    *)
+      fail "check-image cannot read the Dockerfile"
+      ;;
+  esac
+done < <(awk '
+  function unquote(v) {
+    gsub(/^["\047]|["\047]$/, "", v)
+    return v
+  }
+  function instruction(l,   n, t, i, k, opts, j) {
+    sub(/^[[:space:]]+/, "", l)
+    n = split(l, t, /[[:space:]]+/)
+    k = toupper(t[1])
+    if (k == "FROM") {
+      i = 2
+      while (i <= n && t[i] ~ /^--/) i++
+      print "from", unquote(t[i]), (toupper(t[i + 1]) == "AS" ? t[i + 2] : "")
+    } else if (k == "COPY" || k == "ADD" || k == "RUN") {
+      for (i = 2; i <= n && t[i] ~ /^--/; i++) {
+        if (k != "RUN" && t[i] ~ /^--from=/) {
+          print "ref", unquote(substr(t[i], 8))
+        } else if (k == "RUN" && t[i] ~ /^--mount=/) {
+          split(substr(t[i], 9), opts, ",")
+          for (j in opts) {
+            if (opts[j] ~ /^from=/) print "ref", unquote(substr(opts[j], 6))
+          }
+        }
+      }
+    }
+  }
+  BEGIN { directives = 1; line = "" }
+  directives {
+    if ($0 ~ /^[[:space:]]*#[[:space:]]*[A-Za-z]+[[:space:]]*=/) {
+      key = $0
+      sub(/^[[:space:]]*#[[:space:]]*/, "", key)
+      value = key
+      sub(/[[:space:]]*=.*/, "", key)
+      sub(/^[^=]*=[[:space:]]*/, "", value)
+      sub(/[[:space:]]+$/, "", value)
+      if (tolower(key) == "syntax") print "syntax", value
+      if (tolower(key) == "escape") print "escape", value
+      next
+    }
+    directives = 0
+  }
+  /^[[:space:]]*#/ { next }
+  {
+    l = $0
+    sub(/[[:space:]]+$/, "", l)
+    if (l ~ /\\$/) {
+      line = line substr(l, 1, length(l) - 1) " "
+      next
+    }
+    line = line l
+    if (line ~ /[^[:space:]]/) instruction(line)
+    line = ""
+  }
+  END { if (line ~ /[^[:space:]]/) instruction(line) }
+' "${dockerfile}")
+
+blob() {
+  local digest="$1" path
+  [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "the layout names a digest ${digest} that is not sha256"
+  path="${layout}/blobs/sha256/${digest#sha256:}"
+  [ -f "${path}" ] || fail "the layout has no blob ${digest}"
+  [ "$(sha256sum < "${path}" | cut -d' ' -f1)" = "${digest#sha256:}" ] \
+    || fail "the layout's blob ${digest} does not have that digest"
+  printf '%s\n' "${path}"
+}
+
+rmdir "${layout}/ingest" 2>/dev/null || true
+jq -e '.imageLayoutVersion == "1.0.0"' "${layout}/oci-layout" > /dev/null \
+  || fail "no OCI image layout"
+index="$(jq -er '.manifests | if length == 1 then .[0] else error("not one manifest") end
+  | select(.mediaType == "application/vnd.oci.image.index.v1+json") | .digest' \
+  "${layout}/index.json")" || fail "the layout's index.json names no single image index"
+index_blob="$(blob "${index}")"
+
+platforms="$(jq -r '[.manifests[] | "\(.platform.os)/\(.platform.architecture)"] | sort | join(" ")' "${index_blob}")"
+[ "${platforms}" = "linux/amd64 linux/arm64" ] \
+  || fail "the image index holds ${platforms}, not linux/amd64 and linux/arm64"
+
+while read -r platform manifest; do
+  manifest_blob="$(blob "${manifest}")"
+  config="$(jq -er '.config.digest' "${manifest_blob}")"
+  config_blob="$(blob "${config}")"
+  jq -r '.layers[].digest' "${manifest_blob}" | while read -r layer; do
+    blob "${layer}" > /dev/null
+  done
+  user="$(jq -r '.config.User // ""' "${config_blob}")"
+  # A numeric user is read in base 10, with its leading zeros dropped, so
+  # 00 is root too.
+  name="${user%%:*}"
+  if [[ "${name}" =~ ^[0-9]+$ ]]; then
+    name="${name#"${name%%[!0]*}"}"
+    name="${name:-0}"
+  fi
+  if [ -z "${name}" ] || [ "${name}" = root ] || [ "${name}" = 0 ]; then
+    fail "the ${platform} image runs as ${user:-root}: set a USER other than root"
+  fi
+  echo "${dir}: ${platform} ${manifest} runs as ${user}"
+done < <(jq -r '.manifests[] | "\(.platform.os)/\(.platform.architecture) \(.digest)"' "${index_blob}")
+
+echo "${dir}: ${index}"

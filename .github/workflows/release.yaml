@@ -1,0 +1,689 @@
+name: Release
+
+# Publishes one release of one image of this repository: the multi-arch image
+# ghcr.io/holos-run/<image>:<version>, built from <image>/Dockerfile at the
+# signed tag <image>/<version> and signed with cosign, and a GitHub release
+# <image>/<version> here with digests, its signature by the Holos project
+# co-signing key, digests.asc, and cosign.pub with its signature,
+# cosign.pub.asc.
+#
+# Two jobs, on two machines, so that no code of the tagged image directory
+# ever runs where a signing key or a token that can write is:
+#
+#  build, with no secret, a token that can only read this repository and no
+#  registry login. It checks the tag in a step of this file before anything
+#  of the tagged checkout runs, then builds <image>/Dockerfile with docker
+#  buildx for linux/amd64 and linux/arm64 into an OCI image layout, pushes
+#  nothing, and uploads the layout as one workflow artifact.
+#
+#  publish, in the environment "release", which holds only the signing
+#  secrets, with contents: write and packages: write. It never checks out the
+#  tag and runs no docker build: only this file's scripts, gpg, and a pinned
+#  crane and cosign, each checked against its sha256. It accepts from the
+#  artifact only the files an OCI image layout has, checks the layout and
+#  takes the image digest from it, pushes it, signs, makes a draft release,
+#  uploads to it by id, downloads the assets back and compares them with what
+#  it signed, and only then publishes it on the signed tag.
+#
+# What is trusted: the tag is signed by a key in signing-keys/maintainers/, so
+# the source is what a maintainer released; the build job builds it with its
+# own Dockerfile and the base images it pins, and the publish job signs what
+# the build job produced. A signature here says "this is what the Release
+# workflow built from the maintainer's signed tag", not that the build was
+# reproducible or the base images sound. Nothing depends on GitHub
+# attestations or Sigstore's public-good services: cosign uploads nothing to
+# Rekor and asks Fulcio for nothing.
+#
+# Publishing is the last step, so a failure anywhere leaves at most a draft and
+# an unreleased image tag, never a published, unsigned release. The publish
+# job refuses an image and version that already has a release, a draft or an
+# image tag, so a release is made once.
+#
+# Dispatch only, from main, so every release is a deliberate act that names
+# its image and version. There is no pull_request or other trigger: this
+# repository is public, and no code from a pull request may run with the
+# signing keys or a token that can publish. CI (ci.yaml) builds pull requests
+# without either.
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: >-
+          The image: a directory of this repository holding a Dockerfile, and
+          the name of ghcr.io/holos-run/<image>
+        required: true
+        type: string
+      version:
+        description: >-
+          The release version, vX.Y.Z: the signed tag <image>/<version> here,
+          the image tag and the GitHub release
+        required: true
+        type: string
+
+# Two runs at once would race to push and release.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  build:
+    name: Build
+    # A job "if" rather than a check in a script alone: a dispatch from
+    # another branch runs that branch's copy of this file. The release
+    # environment, restricted to main, is what keeps the signing secrets from
+    # such a run (README.md, One-time setup). This job holds no secret, so it
+    # needs no environment of its own.
+    if: github.ref == 'refs/heads/main'
+    # This repository is public, so the build runs on a hosted runner, free
+    # for a public repository.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # Read this repository; nothing else. The token cannot write anywhere, and
+    # the build is not given it.
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.tag.outputs.commit }}
+    steps:
+      # The inputs name a ref and a directory below, so they are checked
+      # before anything uses them; they reach every script through the
+      # environment, never the text.
+      - name: inputs
+        env:
+          IMAGE: ${{ inputs.image }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! [[ "${IMAGE}" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+            echo "::error::image is not a name of lower-case letters and digits, in words joined by single dashes"
+            exit 1
+          fi
+          re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if ! [[ "${VERSION}" =~ ${re} ]]; then
+            echo "::error::version is not vX.Y.Z"
+            exit 1
+          fi
+
+      # The keys and scripts/check-image, from this repository at the
+      # dispatched commit on main, not from the tag being released.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: release
+          persist-credentials: false
+
+      # This repository at the tag, with every branch and tag (fetch-depth 0
+      # fetches refs/heads/* as refs/remotes/origin/* and the annotated tag
+      # objects), so the next step can check the tag and that the tagged
+      # commit is on main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.image }}/${{ inputs.version }}
+          fetch-depth: 0
+          path: source
+          persist-credentials: false
+
+      # The tag is checked here, with the keys of the dispatched commit and
+      # nothing from the tagged checkout, before anything of the checkout is
+      # built. The tag must be annotated, name the checked-out commit and
+      # <image>/<version>, carry a good signature from a key in
+      # signing-keys/maintainers/, in a keyring holding only those keys, and
+      # be on main; and <image> must be a directory at the tag holding a
+      # Dockerfile, both as git records them, not symbolic links. gpg reports
+      # a key it holds no trust for as a good signature of unknown validity,
+      # which git verify-tag accepts: being in signing-keys/maintainers/ is
+      # the trust.
+      - name: the tag is signed by a maintainer, on main
+        id: tag
+        env:
+          IMAGE: ${{ inputs.image }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          tag="${IMAGE}/${VERSION}"
+          ref="refs/tags/${tag}"
+          if ! git -C source rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+            echo "::error::the checkout has no origin/main to check the tag against"
+            exit 1
+          fi
+          kind="$(git -C source cat-file -t "${ref}")"
+          if [ "${kind}" != tag ]; then
+            echo "::error::${tag} is not an annotated tag (a ${kind}); make it with git tag -s"
+            exit 1
+          fi
+          head="$(git -C source rev-parse HEAD)"
+          header="$(git -C source cat-file tag "${ref}" | sed '/^$/q')"
+          object="$(sed -n 's/^object //p' <<<"${header}")"
+          type="$(sed -n 's/^type //p' <<<"${header}")"
+          name="$(sed -n 's/^tag //p' <<<"${header}")"
+          if [ "${object}" != "${head}" ] || [ "${type}" != commit ] \
+            || [ "${name}" != "${tag}" ]; then
+            echo "::error::the tag ${tag} names the ${type} ${object} as ${name}," \
+              "not the commit ${head} as ${tag}"
+            exit 1
+          fi
+          GNUPGHOME="$(mktemp -d)"
+          export GNUPGHOME
+          shopt -s nullglob
+          keys=("${GITHUB_WORKSPACE}"/release/signing-keys/maintainers/*.asc)
+          if [ "${#keys[@]}" -eq 0 ]; then
+            echo "::error::signing-keys/maintainers/ holds no *.asc public key"
+            exit 1
+          fi
+          for key in "${keys[@]}"; do
+            gpg --batch --import "${key}"
+          done
+          if ! git -C source -c gpg.format=openpgp -c gpg.program=gpg \
+            -c gpg.openpgp.program=gpg verify-tag "${ref}"; then
+            echo "::error::the tag ${tag} has no good signature from a key in" \
+              "signing-keys/maintainers/"
+            exit 1
+          fi
+          gpgconf --kill all || true
+          rm -rf "${GNUPGHOME}"
+          if ! git -C source merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "::error::the tagged commit ${head} is not on main"
+            exit 1
+          fi
+          dir="$(git -C source ls-tree HEAD -- "${IMAGE}" | cut -f1)"
+          file="$(git -C source ls-tree HEAD -- "${IMAGE}/Dockerfile" | cut -f1)"
+          if [ "${dir% *}" != "040000 tree" ] || ! [[ "${file% *}" =~ ^100(644|755)\ blob$ ]]; then
+            echo "::error::${IMAGE} is not a directory holding a Dockerfile at ${tag}"
+            exit 1
+          fi
+          echo "commit=${head}" >> "${GITHUB_OUTPUT}"
+          echo "epoch=$(git -C source log -1 --format=%ct HEAD)" >> "${GITHUB_OUTPUT}"
+
+      # An image built for arm64 on this amd64 runner runs its arm64 stages'
+      # RUN instructions under emulation. Pinned as the distro pins it.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm64
+
+      # A docker-container builder exports the multi-platform OCI layout.
+      # BuildKit is pinned as the distro pins it.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.33.1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      # The image directory at the tag is the context, and nothing outside
+      # it. No token and no registry login: it builds into dist and pushes
+      # nothing. SOURCE_DATE_EPOCH, the tagged commit's time, dates the image
+      # and its files, so the image's date is its source's. No provenance or
+      # SBOM attestation: the image index holds the two images and nothing
+      # else. The org.opencontainers.image.source label and annotation link
+      # the package to this repository. scripts/check-image, of the
+      # dispatched commit, then holds the build to AGENTS.md: base images
+      # pinned by digest, both platforms, and a user other than root.
+      - name: build
+        env:
+          IMAGE: ${{ inputs.image }}
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ steps.tag.outputs.commit }}
+          SOURCE_DATE_EPOCH: ${{ steps.tag.outputs.epoch }}
+        run: |
+          layout="${RUNNER_TEMP}/dist/image"
+          source_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          docker buildx build \
+            --progress=plain \
+            --platform linux/amd64,linux/arm64 \
+            --file "source/${IMAGE}/Dockerfile" \
+            --tag "ghcr.io/holos-run/${IMAGE}:${VERSION}" \
+            --provenance=false \
+            --sbom=false \
+            --label "org.opencontainers.image.source=${source_url}" \
+            --annotation "index:org.opencontainers.image.source=${source_url}" \
+            --annotation "index:org.opencontainers.image.title=${IMAGE}" \
+            --annotation "index:org.opencontainers.image.version=${VERSION}" \
+            --annotation "index:org.opencontainers.image.revision=${COMMIT}" \
+            --output "type=oci,dest=${layout},tar=false,rewrite-timestamp=true" \
+            "source/${IMAGE}"
+          release/scripts/check-image "source/${IMAGE}" "${layout}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+          include-hidden-files: false
+          retention-days: 1
+
+  publish:
+    name: Publish
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    environment: release
+    # A fresh machine: nothing the build job ran is here.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # contents creates the draft release, uploads to it and publishes it;
+    # packages pushes the image and its cosign signature.
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - name: inputs
+        env:
+          IMAGE: ${{ inputs.image }}
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          if ! [[ "${IMAGE}" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+            echo "::error::image is not a name of lower-case letters and digits, in words joined by single dashes"
+            exit 1
+          fi
+          re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if ! [[ "${VERSION}" =~ ${re} ]]; then
+            echo "::error::version is not vX.Y.Z"
+            exit 1
+          fi
+          if ! [[ "${COMMIT}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::the build job reported no commit"
+            exit 1
+          fi
+
+      # signing-keys/ only; nothing of this checkout runs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: release
+          persist-credentials: false
+
+      # A pinned crane and cosign, each checked against the sha256 its
+      # release lists. Move a version and its sum together.
+      - name: install crane and cosign
+        env:
+          CRANE_VERSION: v0.22.1
+          CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+          COSIGN_VERSION: v3.1.6
+          COSIGN_SHA256: 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6
+        run: |
+          bin="${RUNNER_TEMP}/bin"
+          mkdir -p "${bin}"
+          dl="$(mktemp -d)"
+          gcr=https://github.com/google/go-containerregistry/releases/download
+          curl -fsSL --retry 3 -o "${dl}/crane.tar.gz" \
+            "${gcr}/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
+          echo "${CRANE_SHA256}  ${dl}/crane.tar.gz" | sha256sum --check --strict
+          tar -xzf "${dl}/crane.tar.gz" -C "${bin}" crane
+          curl -fsSL --retry 3 -o "${bin}/cosign" \
+            "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64"
+          echo "${COSIGN_SHA256}  ${bin}/cosign" | sha256sum --check --strict
+          chmod 0755 "${bin}/crane" "${bin}/cosign"
+          rm -rf "${dl}"
+          echo "${bin}" >> "${GITHUB_PATH}"
+          "${bin}/crane" version
+          "${bin}/cosign" version
+
+      # The signing secrets are checked against the public keys committed
+      # here before anything is pushed, so a swapped, stale or mistyped secret
+      # fails the run while nothing is published. The co-signing key is
+      # imported into a keyring of its own, must be the one key whose
+      # fingerprint signing-keys/cosigning.fpr names, must sign with its
+      # passphrase, and its signature must verify with
+      # signing-keys/cosigning.asc, which must carry a certification by a key
+      # in signing-keys/maintainers/; cosign.pub.asc must be its good
+      # signature of cosign.pub. COSIGN_KEY must open with COSIGN_PASSWORD and
+      # be the private half of signing-keys/cosign.pub.
+      - name: the signing secrets match the keys here
+        env:
+          HOLOS_COSIGNING_GPG_KEY: ${{ secrets.HOLOS_COSIGNING_GPG_KEY }}
+          HOLOS_COSIGNING_GPG_PASSPHRASE: ${{ secrets.HOLOS_COSIGNING_GPG_PASSPHRASE }}
+          COSIGN_KEY: ${{ secrets.COSIGN_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          keys="${GITHUB_WORKSPACE}/release/signing-keys"
+          fpr="$(tr -d '[:space:]' < "${keys}/cosigning.fpr")"
+          if ! [[ "${fpr}" =~ ^[0-9A-F]{40}$ ]]; then
+            echo "::error::signing-keys/cosigning.fpr holds no fingerprint (40 upper-case hex digits)"
+            exit 1
+          fi
+          for v in HOLOS_COSIGNING_GPG_KEY HOLOS_COSIGNING_GPG_PASSPHRASE COSIGN_KEY COSIGN_PASSWORD; do
+            if [ -z "${!v}" ]; then
+              echo "::error::the secret ${v} is not set in the release environment"
+              exit 1
+            fi
+          done
+          work="$(mktemp -d)"
+          secret="$(mktemp -d)"
+          public="$(mktemp -d)"
+          cleanup() {
+            GNUPGHOME="${secret}" gpgconf --kill all || true
+            GNUPGHOME="${public}" gpgconf --kill all || true
+            rm -rf "${work}" "${secret}" "${public}"
+          }
+          trap cleanup EXIT
+          sgpg() {
+            GNUPGHOME="${secret}" gpg --batch --pinentry-mode loopback \
+              --passphrase-fd 3 "$@" 3<<<"${HOLOS_COSIGNING_GPG_PASSPHRASE}"
+          }
+          pgpg() { GNUPGHOME="${public}" gpg --batch "$@"; }
+
+          sgpg --import <<<"${HOLOS_COSIGNING_GPG_KEY}"
+          got="$(sgpg --with-colons --list-secret-keys | awk -F: '$1=="fpr"{print $10; exit}')"
+          n="$(sgpg --with-colons --list-secret-keys | awk -F: '$1=="sec"' | wc -l)"
+          if [ "${n}" -ne 1 ] || [ "${got}" != "${fpr}" ]; then
+            echo "::error::HOLOS_COSIGNING_GPG_KEY holds ${n} secret key(s), ${got}," \
+              "not the one key ${fpr} of signing-keys/cosigning.fpr"
+            exit 1
+          fi
+          echo probe > "${work}/probe"
+          sgpg --local-user "${fpr}!" --armor --detach-sign \
+            --output "${work}/probe.asc" "${work}/probe"
+
+          for key in "${keys}"/maintainers/*.asc; do pgpg --import "${key}"; done
+          maintainers="$(for key in "${keys}"/maintainers/*.asc; do
+            pgpg --with-colons --show-keys "${key}" | awk -F: '$1=="pub"{print $5}'
+          done)"
+          pgpg --import "${keys}/cosigning.asc"
+          if ! pgpg --with-colons --list-keys "${fpr}" | awk -F: '$1=="fpr"{print $10; exit}' \
+            | grep -qx "${fpr}"; then
+            echo "::error::signing-keys/cosigning.asc is not the key ${fpr}"
+            exit 1
+          fi
+          certifiers="$(pgpg --with-colons --check-signatures "${fpr}" \
+            | awk -F: '$1=="sig" && $2=="!" {print $5}')"
+          if ! grep -qxF -f <(echo "${maintainers}") <<<"${certifiers}"; then
+            echo "::error::signing-keys/cosigning.asc carries no good certification" \
+              "by a key in signing-keys/maintainers/"
+            exit 1
+          fi
+          verify() {
+            pgpg --status-fd 1 --verify "$1" "$2" 2>/dev/null \
+              | grep -q "^\[GNUPG:\] VALIDSIG ${fpr} "
+          }
+          if ! verify "${work}/probe.asc" "${work}/probe"; then
+            echo "::error::a signature by HOLOS_COSIGNING_GPG_KEY does not verify with signing-keys/cosigning.asc"
+            exit 1
+          fi
+          if ! verify "${keys}/cosign.pub.asc" "${keys}/cosign.pub"; then
+            echo "::error::signing-keys/cosign.pub.asc is not a good signature of cosign.pub by ${fpr}"
+            exit 1
+          fi
+
+          (cd "${work}" && cosign public-key --key env://COSIGN_KEY --outfile cosign.pub)
+          if ! cmp -s "${work}/cosign.pub" "${keys}/cosign.pub"; then
+            echo "::error::COSIGN_KEY is not the private half of signing-keys/cosign.pub"
+            exit 1
+          fi
+
+      # A release is made once. The signed tag <image>/<version> must still
+      # name the commit the build job built (the tag ruleset forbids moving
+      # it); no release or draft may have that tag, on any page of the list
+      # (the by-tag call does not see drafts); and the registry must hold no
+      # image tag <version> of ghcr.io/holos-run/<image>, which a release of
+      # this repository would never overwrite. The registry is asked directly,
+      # with a token for pull and push: one for pull alone is refused for a
+      # package that does not exist yet, which is the case of an image's first
+      # release. GITHUB_TOKEN and the registry token reach curl through its
+      # standard input, never its arguments, and the registry token is masked
+      # before anything else is done with it. Only a 404 that the registry
+      # says is an unknown manifest or name counts as absent.
+      - name: the version is not released
+        env:
+          IMAGE: ${{ inputs.image }}
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${IMAGE}/${VERSION}"
+          object="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" --jq '"\(.object.type) \(.object.sha)"')"
+          if ! [[ "${object}" =~ ^tag\ [0-9a-f]{40}$ ]]; then
+            echo "::error::the tag ${tag} is not an annotated tag here (${object})"
+            exit 1
+          fi
+          target="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${object#tag }" --jq '"\(.object.type) \(.object.sha)"')"
+          if [ "${target}" != "commit ${COMMIT}" ]; then
+            echo "::error::the tag ${tag} names ${target}, not the commit ${COMMIT} the build job built"
+            exit 1
+          fi
+          tags="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[].tag_name')"
+          if grep -qxF "${tag}" <<<"${tags}"; then
+            echo "::error::${GITHUB_REPOSITORY} already has a release or a draft for ${tag};" \
+              "a published release is never made again, and a draft a failed run left is" \
+              "deleted first (gh release delete ${tag})"
+            exit 1
+          fi
+          repo="holos-run/${IMAGE}"
+          work="$(mktemp -d)"
+          trap 'rm -rf "${work}"' EXIT
+          code="$(curl -sS -o "${work}/token.json" -w '%{http_code}' -K - \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:${repo}:pull,push" \
+            <<<"user = \"${GITHUB_ACTOR}:${GH_TOKEN}\"")"
+          if [ "${code}" != 200 ]; then
+            echo "::error::ghcr.io refused this workflow a token to push ghcr.io/${repo}" \
+              "(HTTP ${code}). The package may exist and not grant this repository" \
+              "access: README.md, One-time setup, step 6"
+            exit 1
+          fi
+          if ! registry="$(jq -er '.token | select(type == "string" and length > 0)' "${work}/token.json")"; then
+            echo "::error::ghcr.io answered the token request with no token"
+            exit 1
+          fi
+          echo "::add-mask::${registry}"
+          rm -f "${work}/token.json"
+          accept="application/vnd.oci.image.index.v1+json"
+          accept+=",application/vnd.oci.image.manifest.v1+json"
+          accept+=",application/vnd.docker.distribution.manifest.list.v2+json"
+          accept+=",application/vnd.docker.distribution.manifest.v2+json"
+          code="$(curl -sS -o "${work}/manifest" -w '%{http_code}' -K - \
+            -H "Accept: ${accept}" \
+            "https://ghcr.io/v2/${repo}/manifests/${VERSION}" \
+            <<<"header = \"Authorization: Bearer ${registry}\"")"
+          case "${code}" in
+            404)
+              if ! grep -Eq '"(MANIFEST_UNKNOWN|NAME_UNKNOWN)"' "${work}/manifest"; then
+                echo "::error::ghcr.io answered 404 for ghcr.io/${repo}:${VERSION}," \
+                  "but not that the manifest or the name is unknown"
+                exit 1
+              fi
+              echo "ghcr.io/${repo}:${VERSION} does not exist yet"
+              ;;
+            200)
+              echo "::error::ghcr.io/${repo}:${VERSION} already exists: a release never" \
+                "overwrites an image tag. Release the next version, or delete that package" \
+                "version if a failed run of this workflow pushed it"
+              exit 1
+              ;;
+            *)
+              echo "::error::could not tell whether ghcr.io/${repo}:${VERSION} exists:" \
+                "ghcr.io answered HTTP ${code}"
+              exit 1
+              ;;
+          esac
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+          path: ${{ runner.temp }}/in
+
+      # The artifact is the build job's output, made by the tagged
+      # Dockerfile: only the files of an OCI image layout are accepted, every
+      # one a plain file. The layout is checked here, not taken from anything
+      # the build reported: its index.json names one image index whose blob
+      # has that digest and holds an image for linux/amd64 and linux/arm64
+      # and nothing else.
+      - name: the build's files
+        run: |
+          in="${RUNNER_TEMP}/in"
+          allow='^image/(oci-layout|index\.json|blobs/sha256/[0-9a-f]{64})$'
+          bad="$(cd "${in}" && find . -mindepth 1 ! -type d ! -type f -printf '%P\n')"
+          if [ -n "${bad}" ]; then
+            echo "::error::the artifact holds something other than files and directories"
+            exit 1
+          fi
+          files="$(cd "${in}" && find . -type f -printf '%P\n' | LC_ALL=C sort)"
+          if grep -Evq "${allow}" <<<"${files}"; then
+            echo "::error::the artifact holds a file an OCI image layout does not have:"
+            grep -Ev "${allow}" <<<"${files}"
+            exit 1
+          fi
+          layout="${in}/image"
+          jq -e '.imageLayoutVersion == "1.0.0"' "${layout}/oci-layout" > /dev/null
+          digest="$(jq -er '.manifests | if length == 1 then .[0] else error("not one manifest") end
+            | select(.mediaType == "application/vnd.oci.image.index.v1+json") | .digest' \
+            "${layout}/index.json")"
+          if ! [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::the layout names no image index"
+            exit 1
+          fi
+          blob="${layout}/blobs/sha256/${digest#sha256:}"
+          if [ "$(sha256sum < "${blob}" | cut -d' ' -f1)" != "${digest#sha256:}" ]; then
+            echo "::error::the layout's index blob does not have the digest ${digest}"
+            exit 1
+          fi
+          platforms="$(jq -r '[.manifests[] | "\(.platform.os)/\(.platform.architecture)"]
+            | sort | join(" ")' "${blob}")"
+          if [ "${platforms}" != "linux/amd64 linux/arm64" ]; then
+            echo "::error::the image index holds ${platforms}, not linux/amd64 and linux/arm64"
+            exit 1
+          fi
+
+      # In one step, so the digest is read once, from the layout, into a
+      # variable, and used from there: the push is checked against it, the
+      # registry's answer for the tag is checked against it, digests is
+      # written from it, and cosign signs it. digests is then signed with the
+      # co-signing key, imported again into a keyring of its own, and every
+      # signature is verified with the public keys here. The cosign commands
+      # are those of holos-run/machines-api-release; change them together.
+      - name: push and sign
+        env:
+          IMAGE: ${{ inputs.image }}
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOLOS_COSIGNING_GPG_KEY: ${{ secrets.HOLOS_COSIGNING_GPG_KEY }}
+          HOLOS_COSIGNING_GPG_PASSPHRASE: ${{ secrets.HOLOS_COSIGNING_GPG_PASSPHRASE }}
+          COSIGN_KEY: ${{ secrets.COSIGN_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          keys="${GITHUB_WORKSPACE}/release/signing-keys"
+          layout="${RUNNER_TEMP}/in/image"
+          out="${RUNNER_TEMP}/out"
+          mkdir -p "${out}"
+          fpr="$(tr -d '[:space:]' < "${keys}/cosigning.fpr")"
+
+          crane auth login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin <<<"${GH_TOKEN}"
+          repo="ghcr.io/holos-run/${IMAGE}"
+          digest="$(jq -er '.manifests[0].digest' "${layout}/index.json")"
+          pushed="$(crane push "${layout}" "${repo}:${VERSION}")"
+          if [ "${pushed}" != "${repo}@${digest}" ]; then
+            echo "::error::pushing ${IMAGE} made ${pushed}, not ${repo}@${digest}"
+            exit 1
+          fi
+          served="$(crane digest "${repo}:${VERSION}")"
+          if [ "${served}" != "${digest}" ]; then
+            echo "::error::${repo}:${VERSION} resolves to ${served}, not ${digest}"
+            exit 1
+          fi
+          ref="${repo}@${digest}"
+          printf '%s\n' "${ref}" > "${out}/digests"
+
+          secret="$(mktemp -d)"
+          public="$(mktemp -d)"
+          cleanup() {
+            GNUPGHOME="${secret}" gpgconf --kill all || true
+            GNUPGHOME="${public}" gpgconf --kill all || true
+            rm -rf "${secret}" "${public}"
+          }
+          trap cleanup EXIT
+          sgpg() {
+            GNUPGHOME="${secret}" gpg --batch --pinentry-mode loopback \
+              --passphrase-fd 3 "$@" 3<<<"${HOLOS_COSIGNING_GPG_PASSPHRASE}"
+          }
+          sgpg --import <<<"${HOLOS_COSIGNING_GPG_KEY}"
+          GNUPGHOME="${public}" gpg --batch --import "${keys}/cosigning.asc"
+          sgpg --yes --local-user "${fpr}!" --armor --detach-sign \
+            --output "${out}/digests.asc" "${out}/digests"
+          if ! GNUPGHOME="${public}" gpg --batch --status-fd 1 \
+            --verify "${out}/digests.asc" "${out}/digests" 2>/dev/null \
+            | grep -q "^\[GNUPG:\] VALIDSIG ${fpr} "; then
+            echo "::error::digests.asc does not verify with signing-keys/cosigning.asc"
+            exit 1
+          fi
+
+          cosign sign --key env://COSIGN_KEY --use-signing-config=false \
+            --tlog-upload=false --yes "${ref}"
+          cosign verify --key "${keys}/cosign.pub" --insecure-ignore-tlog=true \
+            "${ref}" > /dev/null
+
+          cp "${keys}/cosign.pub" "${keys}/cosign.pub.asc" "${out}/"
+
+      # The draft is made on the signed tag, filled by its id, and read back:
+      # every asset is downloaded again and must be byte for byte what was
+      # checked and signed, and the draft must hold nothing else. Only then is
+      # it published, the last step. make_latest is false: the releases of
+      # different images share this repository, so none of them is its
+      # latest.
+      - name: draft, check and publish
+        env:
+          IMAGE: ${{ inputs.image }}
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${IMAGE}/${VERSION}"
+          out="${RUNNER_TEMP}/out"
+          assets=("${out}/digests" "${out}/digests.asc" "${out}/cosign.pub" "${out}/cosign.pub.asc")
+          readme="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}#verify"
+          # shellcheck disable=SC2016 # the backticks are markdown
+          notes="$(printf '%s\n\n%s\n\n%s\n\n%s\n' \
+            "${IMAGE} ${VERSION}, built from ${IMAGE}/ of ${GITHUB_REPOSITORY} at its signed tag ${tag}, commit ${COMMIT}." \
+            "Image, multi-arch (linux/amd64, linux/arm64), signed with cosign:" \
+            "$(sed 's/^/- `/; s/$/`/' "${out}/digests")" \
+            "digests is signed by the Holos project co-signing key. See ${readme}.")"
+          id="$(jq -n --arg tag "${tag}" --arg sha "${COMMIT}" --arg body "${notes}" \
+            '{tag_name: $tag, target_commitish: $sha, name: $tag, body: $body, draft: true}' \
+            | gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" --input - --jq .id)"
+          if ! [[ "${id}" =~ ^[0-9]+$ ]]; then
+            echo "::error::creating the draft returned no id"
+            exit 1
+          fi
+          echo "draft release ${id}"
+          uploads="https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${id}/assets"
+          for f in "${assets[@]}"; do
+            curl -fsS --retry 3 -o /dev/null -X POST \
+              -H "Authorization: Bearer ${GH_TOKEN}" -H 'Content-Type: application/octet-stream' \
+              --data-binary "@${f}" "${uploads}?name=$(basename "${f}")"
+          done
+
+          back="$(mktemp -d)"
+          listed="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${id}" \
+            --jq '"\(.draft) \(.tag_name)", (.assets[] | "\(.id) \(.name)")')"
+          if [ "$(head -n 1 <<<"${listed}")" != "true ${tag}" ]; then
+            echo "::error::release ${id} is not the draft of ${tag}"
+            exit 1
+          fi
+          want="$(for f in "${assets[@]}"; do basename "${f}"; done | LC_ALL=C sort)"
+          got="$(tail -n +2 <<<"${listed}" | cut -d' ' -f2 | LC_ALL=C sort)"
+          if [ "${got}" != "${want}" ]; then
+            echo "::error::the draft holds other assets than were uploaded"
+            exit 1
+          fi
+          while read -r aid name; do
+            curl -fsSL --retry 3 -o "${back}/${name}" \
+              -H "Authorization: Bearer ${GH_TOKEN}" -H 'Accept: application/octet-stream' \
+              "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/releases/assets/${aid}"
+          done < <(tail -n +2 <<<"${listed}")
+          for f in "${assets[@]}"; do
+            if ! cmp -s "${f}" "${back}/$(basename "${f}")"; then
+              echo "::error::the draft's $(basename "${f}") is not what was signed"
+              exit 1
+            fi
+          done
+
+          url="$(gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${id}" \
+            -F draft=false -f make_latest=false --jq .html_url)"
+          echo "published ${url}"
+          echo "Published ${url}" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: a draft may be left
+        if: failure()
+        env:
+          IMAGE: ${{ inputs.image }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          echo "::error::nothing was published. If a draft release ${IMAGE}/${VERSION} exists," \
+            "it is unsigned or incomplete: delete it (gh release delete ${IMAGE}/${VERSION}" \
+            "-R ${GITHUB_REPOSITORY} --cleanup-tag=false). If the run pushed" \
+            "ghcr.io/holos-run/${IMAGE}:${VERSION}, the next dispatch of ${VERSION} refuses it:" \
+            "release the next version from a new signed tag, or have an organization owner" \
+            "delete that package version first."
