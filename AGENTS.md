@@ -7,7 +7,8 @@
 The small container images the Holos platform runs itself, each built from a
 top-level directory of its own, and released, signed, to
 `ghcr.io/holos-run/<image>` by the Release workflow (README.md). The release
-process is that of holos-run/machines-api-release, with the same keys.
+process is that of holos-run/machines-api-release, with the same maintainer
+and co-signing keys and a cosign key of its own.
 
 - `<image>/`: one image. Its `Dockerfile` builds it, with the directory as
   the build context, and nothing outside it.

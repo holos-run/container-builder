@@ -6,7 +6,7 @@ repository's Release workflow,
 [`.github/workflows/release.yaml`](.github/workflows/release.yaml). It follows
 the release process of
 [holos-run/machines-api-release](https://github.com/holos-run/machines-api-release),
-with the same keys.
+with the same maintainer and co-signing keys and a cosign key of its own.
 
 | Image | Directory | What it is |
 | --- | --- | --- |
@@ -201,9 +201,13 @@ than root, and a row in the table above.
 
 ## One-time setup
 
-Made once by an organization owner. The signing keys are those of
-holos-run/machines-api-release, made by its One-time setup, steps 1 and 2;
-nothing here makes a key. Work in a directory outside any repository, and
+Made once by an organization owner. The maintainer keys and the Holos project
+co-signing key are those of holos-run/machines-api-release, made by its
+One-time setup, step 1. The cosign key pair is this repository's own, made
+as that README's step 2 says: `cosign generate-key-pair`, then
+`gpg --local-user "$(cat signing-keys/cosigning.fpr)" --armor --detach-sign
+--output cosign.pub.asc cosign.pub`, and `cosign.pub` and `cosign.pub.asc`
+committed to `signing-keys/` through a reviewed pull request. Work in a directory outside any repository, and
 delete the working copies of the secret keys when the secrets are stored.
 
 1. **Environment.** Create `release`, deployable from main only:
@@ -223,8 +227,9 @@ delete the working copies of the secret keys when the secrets are stored.
    stops a run nobody meant but also stops a release an agent runs
    unattended; without one, anyone who can push to main can publish.
 
-2. **Secrets.** `release` holds only the signing secrets, the same four as
-   holos-run/machines-api-release's:
+2. **Secrets.** `release` holds only the four signing secrets: the co-signing
+   key and its passphrase, as in holos-run/machines-api-release, and this
+   repository's own cosign key and its password:
 
    ```sh
    gh secret set HOLOS_COSIGNING_GPG_KEY --env release -R "$R" < cosigning.secret.asc
@@ -288,9 +293,9 @@ delete the working copies of the secret keys when the secrets are stored.
 To add or retire a maintainer, commit the ASCII-armored public key to
 `signing-keys/maintainers/` as `<key ID>.asc`
 (`gpg --armor --export-options export-minimal --export <key ID>`), or remove
-it, through a reviewed pull request. The keys in `signing-keys/` are those
-of holos-run/machines-api-release; replace one in both repositories
-together.
+it, through a reviewed pull request. The maintainer keys and the co-signing key in
+`signing-keys/` are those of holos-run/machines-api-release; replace one in
+both repositories together. The cosign key is this repository's alone.
 
 ## License
 
