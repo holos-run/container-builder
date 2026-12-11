@@ -214,7 +214,9 @@ jobs:
       # else. The org.opencontainers.image.source label and annotation link
       # the package to this repository. scripts/check-image, of the
       # dispatched commit, then holds the build to AGENTS.md: base images
-      # pinned by digest, both platforms, and a user other than root.
+      # pinned by digest, both platforms, and a user other than root. The
+      # build argument VERSION is the release version, for an image that
+      # shows it; an image that declares no ARG VERSION ignores it.
       - name: build
         env:
           IMAGE: ${{ inputs.image }}
@@ -231,6 +233,7 @@ jobs:
             --tag "ghcr.io/holos-run/${IMAGE}:${VERSION}" \
             --provenance=false \
             --sbom=false \
+            --build-arg "VERSION=${VERSION}" \
             --label "org.opencontainers.image.source=${source_url}" \
             --annotation "index:org.opencontainers.image.source=${source_url}" \
             --annotation "index:org.opencontainers.image.title=${IMAGE}" \

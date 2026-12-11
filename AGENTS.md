@@ -49,6 +49,8 @@ and co-signing keys and a cosign key of its own.
 
    Dependabot is given each image directory by name, not a pattern such as
    `/*`, which would match `.github/`, `scripts/` and `signing-keys/` too.
+   An image directory that holds a `go.mod` is added to the `gomod` entry
+   too, in the same way, so Dependabot proposes updates of its modules.
 5. Open a pull request. CI builds the image as a release would and runs
    `scripts/check-image` on it. To check it locally:
 
@@ -78,7 +80,9 @@ an image's first release, an organization owner makes its package public
   Dependabot proposes the digest updates.
 - **Small and self-contained.** An image holds what it serves or runs, and
   nothing that reads a secret at build time. No build argument, secret or
-  network fetch that the directory does not pin.
+  network fetch that the directory does not pin, but `VERSION`: the Release
+  workflow passes the release version, `vX.Y.Z`, as the build argument
+  `VERSION`, which an image may declare with `ARG VERSION=dev` to show it.
 - **No secrets** in an image, a Dockerfile, a workflow log or this
   repository. The signing secrets live only in the `release` environment.
 - **Actions are pinned by full commit SHA**, with the version in a comment,

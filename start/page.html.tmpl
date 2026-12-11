@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<title>{{.Cluster}}</title>
+<link rel="icon" href="data:,">
+<style>{{.CSS}}</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<h1>{{.Cluster}}</h1>
+{{- if .Domain}}
+<p class="domain">{{.Domain}}</p>
+{{- end}}
+</header>
+<main>
+{{- range .Sections}}
+<section aria-labelledby="{{.ID}}">
+<h2 id="{{.ID}}">{{.Name}}</h2>
+<ul>
+{{- range .Links}}
+<li><a class="card" href="{{.URL}}"><span class="title">{{.Title}}</span>
+{{- if .Description}}<span class="desc">{{.Description}}</span>{{end}}
+{{- if .Host}}<span class="host">{{range $i, $p := .HostParts}}{{if $i}}.<wbr>{{end}}{{$p}}{{end}}</span>{{end}}</a></li>
+{{- end}}
+</ul>
+</section>
+{{- else}}
+<p class="empty">No links yet.</p>
+{{- end}}
+</main>
+<footer>Rendered by holos-run/container-builder start {{.Version}}</footer>
+</div>
+</body>
+</html>

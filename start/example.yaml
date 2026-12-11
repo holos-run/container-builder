@@ -1,0 +1,43 @@
+# An example of /etc/start/start.yaml. README.md documents each field.
+cluster: marina
+domain: marina.bank.internal
+groups:
+  - Apps
+  - Platform
+links:
+  - title: Onyx (live)
+    url: https://onyx-6fb7-live.app.marina.bank.internal/
+    description: The live Onyx app, from the fork's default branch
+    group: Apps
+  - title: Argo CD
+    url: https://argocd.marina.bank.internal/
+    description: Applications and their sync status
+    group: Platform
+  - title: Keycloak
+    url: https://keycloak.marina.bank.internal/
+    description: Sign-in, users and groups
+    group: Platform
+  - title: Machines API
+    url: https://machines-api.marina.bank.internal/
+    description: Apps and machines, the Fly.io way
+    group: Platform
+  - title: Quay
+    url: https://quay.marina.bank.internal/
+    description: The cluster's container registry
+    group: Platform
+  - title: Secrets
+    url: https://secrets.marina.bank.internal/
+    description: The secrets manager
+    group: Platform
+  - title: Temporal
+    url: https://temporal.marina.bank.internal/
+    description: Workflows and their history
+    group: Platform
+  - title: ToolHive
+    url: https://toolhive.marina.bank.internal/
+    description: MCP servers for agents
+    group: Platform
+  - title: Hello
+    url: https://hello.marina.bank.internal/
+    description: A hello world app, to check the ingress gateway
+    group: Platform

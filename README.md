@@ -10,7 +10,7 @@ with the same maintainer and co-signing keys and a cosign key of its own.
 
 | Image | Directory | What it is |
 | --- | --- | --- |
-| `ghcr.io/holos-run/start` | `start/` | the start page; added next |
+| `ghcr.io/holos-run/start` | [`start/`](start) | a cluster's start page: one HTML page of links, from a data file the cluster mounts |
 
 Each image is released as `ghcr.io/holos-run/<image>:vX.Y.Z`, multi-arch
 (linux/amd64, linux/arm64), signed with cosign, with a GitHub release
@@ -142,9 +142,9 @@ registry login:
    commit, not of the tag), and an `image` that is not a directory holding a
    Dockerfile at the tag;
 3. builds `<image>/Dockerfile` with docker buildx, with `<image>/` as the
-   context, for linux/amd64 and linux/arm64, into an OCI image layout, dated
-   by the tagged commit; pushes nothing, and runs `scripts/check-image`,
-   which refuses a base image not pinned by digest, a missing platform and
+   context and the version as the build argument `VERSION`, for linux/amd64
+   and linux/arm64, into an OCI image layout, dated by the tagged commit;
+   pushes nothing, and runs `scripts/check-image`, which refuses a base image not pinned by digest, a missing platform and
    an image that runs as root;
 4. uploads the layout as the workflow artifact `image`, kept for one day.
 
