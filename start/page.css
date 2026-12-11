@@ -1,0 +1,84 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f5f6f8;
+  --fg: #1c2026;
+  --muted: #5d6673;
+  --card: #ffffff;
+  --border: #dde1e7;
+  --accent: #1f55c0;
+  --hover: #eef3fd;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1216;
+    --fg: #e4e7eb;
+    --muted: #9aa3af;
+    --card: #171b21;
+    --border: #2b313a;
+    --accent: #84aefc;
+    --hover: #1b2433;
+  }
+}
+* { box-sizing: border-box; }
+html { background: var(--bg); }
+body {
+  margin: 0;
+  color: var(--fg);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+.wrap { max-width: 72rem; margin: 0 auto; padding: 2.5rem 1.5rem 2rem; }
+header { padding-bottom: 1.5rem; border-bottom: 1px solid var(--border); }
+h1 { margin: 0; font-size: 2rem; font-weight: 650; letter-spacing: -0.01em; line-height: 1.2; }
+.domain { margin: 0.35rem 0 0; color: var(--muted); font-family: var(--mono); font-size: 0.95rem; }
+section { margin-top: 2rem; }
+h2 {
+  margin: 0 0 0.75rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+li { display: flex; }
+a.card {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.9rem 1.1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.6rem;
+  background: var(--card);
+  color: inherit;
+  text-decoration: none;
+}
+a.card:hover { border-color: var(--accent); background: var(--hover); }
+a.card:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.title { color: var(--accent); font-weight: 600; }
+a.card:hover .title { text-decoration: underline; }
+.desc { font-size: 0.925rem; }
+.host {
+  margin-top: auto;
+  padding-top: 0.35rem;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+.empty { margin-top: 2rem; color: var(--muted); }
+footer {
+  margin-top: 3rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.8rem;
+}

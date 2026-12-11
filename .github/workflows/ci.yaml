@@ -79,6 +79,7 @@ jobs:
               --file "${image}/Dockerfile" \
               --provenance=false \
               --sbom=false \
+              --build-arg VERSION=v0.0.0 \
               --output "type=oci,dest=${layout},tar=false" \
               "${image}"
             scripts/check-image "${image}" "${layout}"

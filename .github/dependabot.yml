@@ -4,5 +4,15 @@ updates:
     directory: /
     schedule:
       interval: weekly
-  # No docker entry yet: adding an image directory adds one, naming the
-  # directory (AGENTS.md, Add an image).
+  # Each image directory by name (AGENTS.md, Add an image).
+  - package-ecosystem: docker
+    directories:
+      - /start
+    schedule:
+      interval: weekly
+  # Each image directory that holds a go.mod, by name.
+  - package-ecosystem: gomod
+    directories:
+      - /start
+    schedule:
+      interval: weekly
