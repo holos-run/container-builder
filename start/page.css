@@ -100,7 +100,7 @@ pre {
 pre:hover { border-color: var(--accent); }
 ul.downloads { margin-top: 0.75rem; }
 ol.steps { margin: 0.9rem 0 0; padding-left: 1.3rem; font-size: 0.925rem; }
-ol.steps li { margin: 0.2rem 0; }
+ol.steps li { display: list-item; margin: 0.2rem 0; }
 .empty { margin-top: 2rem; color: var(--muted); }
 footer {
   margin-top: 3rem;
