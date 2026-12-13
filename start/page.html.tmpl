@@ -32,6 +32,27 @@
 {{- else}}
 <p class="empty">No links yet.</p>
 {{- end}}
+{{- if .Cert}}
+<section aria-labelledby="certificate">
+<h2 id="certificate">Certificate</h2>
+<div class="command">
+<h3>{{.Cert.Title}}</h3>
+{{- if .Cert.Description}}
+<p class="desc">{{.Cert.Description}}</p>
+{{- end}}
+<ul class="downloads">
+<li><a class="card" href="{{.ProfilePath}}"><span class="title">Install on iPhone or iPad</span><span class="desc">A configuration profile: open this link in Safari</span></a></li>
+<li><a class="card" href="{{.CertPath}}"><span class="title">Download the certificate</span><span class="desc">PEM, for a Mac, Linux or Windows</span></a></li>
+</ul>
+<ol class="steps">
+<li>On iPhone or iPad, open <b>Install on iPhone or iPad</b> in Safari and allow the download.</li>
+<li>Open Settings, tap <b>Profile Downloaded</b>, and install the profile.</li>
+<li>Go to Settings &gt; General &gt; About &gt; Certificate Trust Settings and turn on full trust for {{.Cert.Title}}.</li>
+<li>On a Mac, open the certificate, add it to the System keychain in Keychain Access, and set it to Always Trust.</li>
+</ol>
+</div>
+</section>
+{{- end}}
 {{- if .Commands}}
 <section aria-labelledby="commands">
 <h2 id="commands">Commands</h2>

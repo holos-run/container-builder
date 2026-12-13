@@ -25,6 +25,23 @@ type Config struct {
 	// Commands are shell commands the page shows after the links, each in a
 	// code block of its own, in order.
 	Commands []Command `json:"commands,omitempty"`
+	// Certificate, if set, is the cluster's root certificate, which the
+	// page offers to download and install (cert.go).
+	Certificate *Certificate `json:"certificate,omitempty"`
+}
+
+// Certificate is a root certificate the page offers for download, at
+// CertificatePath in PEM and at ProfilePath as an Apple configuration
+// profile.
+type Certificate struct {
+	// Title names the certificate on the page and in the profile.
+	// Required.
+	Title string `json:"title"`
+	// Description is one line about it.
+	Description string `json:"description,omitempty"`
+	// File is the absolute path of the PEM file, which holds only CA
+	// certificates, such as a mounted trust bundle. Required.
+	File string `json:"file"`
 }
 
 // Command is one shell command on the page, such as the one that gets a
@@ -113,6 +130,14 @@ func (c *Config) Validate() error {
 		}
 		if strings.TrimSpace(cmd.Command) == "" {
 			errs = append(errs, fmt.Errorf("commands[%d]: command: required", i))
+		}
+	}
+	if cert := c.Certificate; cert != nil {
+		if strings.TrimSpace(cert.Title) == "" {
+			errs = append(errs, errors.New("certificate: title: required"))
+		}
+		if !strings.HasPrefix(cert.File, "/") {
+			errs = append(errs, errors.New("certificate: file: an absolute path is required"))
 		}
 	}
 	return errors.Join(errs...)
