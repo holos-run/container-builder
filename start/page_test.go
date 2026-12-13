@@ -166,6 +166,54 @@ func TestRenderPage(t *testing.T) {
 	}
 }
 
+func TestRenderCommands(t *testing.T) {
+	c := &Config{
+		Cluster: "marina",
+		Links:   []Link{{Title: "Argo CD", URL: "https://argocd.marina.bank.internal/"}},
+		Commands: []Command{
+			{Title: "Copy the kubeconfigs", Command: "rsync -a admin:.config/holos/ ~/.config/holos/\n"},
+			{Title: "Get <jeff>'s password", Description: "Sign in as jeff", Command: "kubectl get secret seabank-user-jeff -o json \\\n  | jq '.data.password' -r\n"},
+		},
+	}
+	b, err := Render(c, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(b)
+	for _, want := range []string{
+		`<h2 id="commands">Commands</h2>`,
+		`<h3 id="command-0">Copy the kubeconfigs</h3>`,
+		`<pre aria-labelledby="command-0"><code>rsync -a admin:.config/holos/ ~/.config/holos/</code></pre>`,
+		`<h3 id="command-1">Get &lt;jeff&gt;&#39;s password</h3>`,
+		`<p class="desc">Sign in as jeff</p>`,
+		"<code>kubectl get secret seabank-user-jeff -o json \\\n  | jq &#39;.data.password&#39; -r</code>",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("page does not hold %q:\n%s", want, page)
+		}
+	}
+	// Each command is a code block of its own, after the links.
+	if n := strings.Count(page, "<pre "); n != 2 {
+		t.Errorf("page has %d code blocks, want 2", n)
+	}
+	if strings.Index(page, "Argo CD") > strings.Index(page, "Commands") {
+		t.Error("the commands are before the links")
+	}
+	if regexp.MustCompile(`(?i)<script`).MatchString(page) {
+		t.Errorf("page has a script:\n%s", page)
+	}
+}
+
+func TestRenderNoCommands(t *testing.T) {
+	b, err := Render(&Config{Cluster: "marina"}, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "Commands") {
+		t.Errorf("page has a commands section with no commands:\n%s", b)
+	}
+}
+
 func TestRenderNoLinks(t *testing.T) {
 	b, err := Render(&Config{Cluster: "marina"}, "dev")
 	if err != nil {

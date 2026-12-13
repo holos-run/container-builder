@@ -34,6 +34,7 @@ type pageData struct {
 	Cluster  string
 	Domain   string
 	Sections []section
+	Commands []pageCommand
 	Version  string
 	CSS      template.CSS
 }
@@ -51,6 +52,22 @@ type pageLink struct {
 	// opportunity after each dot, so a long host name wraps at a dot rather
 	// than at a dash.
 	HostParts []string
+}
+
+// pageCommand is a command with the trailing line ending of its text
+// trimmed, so its code block ends on its last line, as YAML's block scalar
+// gives a final line ending.
+type pageCommand struct {
+	Command
+	Text string
+}
+
+func commands(c *Config) []pageCommand {
+	out := make([]pageCommand, 0, len(c.Commands))
+	for _, cmd := range c.Commands {
+		out = append(out, pageCommand{Command: cmd, Text: strings.TrimRight(cmd.Command, "\n")})
+	}
+	return out
 }
 
 // sections groups the links: first the groups c.Groups names, in its order,
@@ -112,6 +129,7 @@ func Render(c *Config, version string) ([]byte, error) {
 		Cluster:  c.Cluster,
 		Domain:   c.Domain,
 		Sections: sections(c),
+		Commands: commands(c),
 		Version:  version,
 		CSS:      template.CSS(pageCSS),
 	})

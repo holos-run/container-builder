@@ -27,6 +27,14 @@ links:                         # optional: the page's links
     url: https://argocd.marina.bank.internal/
     description: Applications and their sync status
     group: Platform
+commands:                      # optional: shell commands, after the links
+  - title: Get jeff's password # required
+    description: The password jeff signs in to Keycloak with  # optional
+    command: |                 # required; may run over many lines
+      kubectl --kubeconfig ~/.config/holos/talos/marina/kubeconfig \
+        --namespace keycloak get secret seabank-user-jeff -o json \
+        | decode \
+        | jq .password -r
 ```
 
 [`example.yaml`](example.yaml) is a longer example.
@@ -41,6 +49,10 @@ links:                         # optional: the page's links
 | `links[].url` | yes | an absolute `https://` URL with a host |
 | `links[].description` | no | one line about the link |
 | `links[].group` | no | the section the link is in; `Other` when empty |
+| `commands` | no | shell commands, shown after the links |
+| `commands[].title` | yes | the command's heading |
+| `commands[].description` | no | one line about the command |
+| `commands[].command` | yes | the command's text, shown as given, without its trailing line endings |
 
 The page has one section for each group that has a link: first those that
 `groups` names, in its order, then the others in the order their first link
@@ -48,8 +60,14 @@ appears, with `Other` last unless `groups` places it. A group in `groups`
 with no link is left out. Within a section, links keep the file's order. Each
 link is a card with its title, its description and its URL's host.
 
+The commands follow the links, in one section, `Commands`, in the file's
+order. Each is a card with its title, its description and its text in a code
+block of its own. The page has no script, so there is no copy button: one
+click on a code block selects the whole of it (`user-select: all`), ready to
+copy.
+
 The file is read strictly: a field it does not know, a key given twice, a
-value of the wrong type, a link without a title or URL, a URL that is not
+value of the wrong type, a link without a title or URL, a command without a title or text, a URL that is not
 `https`, and a group named twice in `groups` are each an error, and every
 error in the file is reported at once.
 

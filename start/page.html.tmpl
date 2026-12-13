@@ -32,6 +32,20 @@
 {{- else}}
 <p class="empty">No links yet.</p>
 {{- end}}
+{{- if .Commands}}
+<section aria-labelledby="commands">
+<h2 id="commands">Commands</h2>
+{{- range $i, $c := .Commands}}
+<div class="command">
+<h3 id="command-{{$i}}">{{$c.Title}}</h3>
+{{- if $c.Description}}
+<p class="desc">{{$c.Description}}</p>
+{{- end}}
+<pre aria-labelledby="command-{{$i}}"><code>{{$c.Text}}</code></pre>
+</div>
+{{- end}}
+</section>
+{{- end}}
 </main>
 <footer>Rendered by holos-run/container-builder start {{.Version}}</footer>
 </div>

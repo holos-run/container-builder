@@ -102,6 +102,25 @@ links:
 			err:  `"Apps" is named twice`,
 		},
 		{
+			name: "commands",
+			yaml: "cluster: marina\ncommands:\n  - title: Password\n    description: jeff's\n    command: |\n      kubectl get secret x \\\n        | jq .password -r\n",
+		},
+		{
+			name: "command without a title",
+			yaml: "cluster: marina\ncommands:\n  - command: ls\n",
+			err:  "commands[0]: title: required",
+		},
+		{
+			name: "command without a command",
+			yaml: "cluster: marina\ncommands:\n  - title: a\n",
+			err:  "commands[0]: command: required",
+		},
+		{
+			name: "unknown command field",
+			yaml: "cluster: marina\ncommands:\n  - title: a\n    command: ls\n    shell: zsh\n",
+			err:  `unknown field "shell"`,
+		},
+		{
 			name: "wrong type",
 			yaml: "cluster: marina\nlinks: {title: a}\n",
 			err:  "cannot unmarshal",
@@ -152,5 +171,8 @@ func TestExample(t *testing.T) {
 	}
 	if len(c.Links) != 9 {
 		t.Errorf("example.yaml has %d links, want 9", len(c.Links))
+	}
+	if len(c.Commands) != 2 {
+		t.Errorf("example.yaml has %d commands, want 2", len(c.Commands))
 	}
 }
