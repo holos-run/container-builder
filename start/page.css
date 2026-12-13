@@ -74,6 +74,30 @@ a.card:hover .title { text-decoration: underline; }
   font-size: 0.78rem;
   overflow-wrap: anywhere;
 }
+.command {
+  margin-bottom: 1rem;
+  padding: 0.9rem 1.1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.6rem;
+  background: var(--card);
+}
+h3 { margin: 0; font-size: 1rem; font-weight: 600; }
+.command .desc { margin: 0.2rem 0 0; color: var(--muted); }
+/* One click selects the whole block, for copy, as the page has no script. */
+pre {
+  margin: 0.6rem 0 0;
+  padding: 0.7rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  background: var(--bg);
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  line-height: 1.45;
+  overflow-x: auto;
+  -webkit-user-select: all;
+  user-select: all;
+}
+pre:hover { border-color: var(--accent); }
 .empty { margin-top: 2rem; color: var(--muted); }
 footer {
   margin-top: 3rem;

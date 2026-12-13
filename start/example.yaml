@@ -41,3 +41,15 @@ links:
     url: https://hello.marina.bank.internal/
     description: A hello world app, to check the ingress gateway
     group: Platform
+commands:
+  - title: Copy the cluster credentials
+    description: From the admin host, before the next command
+    command: |
+      rsync -avxHP admin:.config/holos/ ~/.config/holos/ --delete
+  - title: Get jeff's password
+    description: The Keycloak password jeff signs in with on marina
+    command: |
+      kubectl --kubeconfig ~/.config/holos/talos/marina/kubeconfig \
+        --namespace keycloak get secret seabank-user-jeff -o json \
+        | decode \
+        | jq .password -r

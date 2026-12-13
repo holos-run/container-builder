@@ -22,6 +22,21 @@ type Config struct {
 	Groups []string `json:"groups,omitempty"`
 	// Links are the page's links, in the order they appear in each group.
 	Links []Link `json:"links,omitempty"`
+	// Commands are shell commands the page shows after the links, each in a
+	// code block of its own, in order.
+	Commands []Command `json:"commands,omitempty"`
+}
+
+// Command is one shell command on the page, such as the one that gets a
+// person's password on the cluster.
+type Command struct {
+	// Title is the command's heading. Required.
+	Title string `json:"title"`
+	// Description is one line about it.
+	Description string `json:"description,omitempty"`
+	// Command is the command's text, shown as given: it may run over many
+	// lines. Required.
+	Command string `json:"command"`
 }
 
 // Link is one link on the page.
@@ -67,7 +82,8 @@ func LoadConfig(path string) (*Config, []byte, error) {
 }
 
 // Validate checks that the cluster has a name, that the groups are named once
-// each, and that each link has a title and an absolute https URL.
+// each, that each link has a title and an absolute https URL, and that each
+// command has a title and a command.
 func (c *Config) Validate() error {
 	var errs []error
 	if strings.TrimSpace(c.Cluster) == "" {
@@ -89,6 +105,14 @@ func (c *Config) Validate() error {
 		}
 		if err := checkURL(l.URL); err != nil {
 			errs = append(errs, fmt.Errorf("links[%d]: url: %w", i, err))
+		}
+	}
+	for i, cmd := range c.Commands {
+		if strings.TrimSpace(cmd.Title) == "" {
+			errs = append(errs, fmt.Errorf("commands[%d]: title: required", i))
+		}
+		if strings.TrimSpace(cmd.Command) == "" {
+			errs = append(errs, fmt.Errorf("commands[%d]: command: required", i))
 		}
 	}
 	return errors.Join(errs...)
