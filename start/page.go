@@ -31,12 +31,15 @@ var contentSecurityPolicy = "default-src 'none'; style-src " + styleHash +
 	"; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 type pageData struct {
-	Cluster  string
-	Domain   string
-	Sections []section
-	Commands []pageCommand
-	Version  string
-	CSS      template.CSS
+	Cluster     string
+	Domain      string
+	Sections    []section
+	Commands    []pageCommand
+	Cert        *Certificate
+	CertPath    string
+	ProfilePath string
+	Version     string
+	CSS         template.CSS
 }
 
 type section struct {
@@ -130,8 +133,13 @@ func Render(c *Config, version string) ([]byte, error) {
 		Domain:   c.Domain,
 		Sections: sections(c),
 		Commands: commands(c),
-		Version:  version,
-		CSS:      template.CSS(pageCSS),
+		Cert:     c.Certificate,
+		// Relative, without the leading slash, so the links stay on the
+		// page's own host.
+		CertPath:    strings.TrimPrefix(CertificatePath, "/"),
+		ProfilePath: strings.TrimPrefix(ProfilePath, "/"),
+		Version:     version,
+		CSS:         template.CSS(pageCSS),
 	})
 	if err != nil {
 		return nil, err

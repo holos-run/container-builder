@@ -18,10 +18,12 @@ type Site struct {
 	version string
 	log     *slog.Logger
 
-	page atomic.Pointer[[]byte]
-	// last is the content of the config file last read, good or bad, so a
-	// file that has not changed is neither parsed nor logged again.
-	last []byte
+	content atomic.Pointer[content]
+	// last is the content of the config file last read, good or bad, and
+	// lastCert the certificate file's, so files that have not changed are
+	// neither parsed nor logged again.
+	last     []byte
+	lastCert []byte
 	// readErr is the last error reading the file, logged once until it
 	// changes.
 	readErr string
@@ -42,14 +44,36 @@ func NewSite(path, version string, log *slog.Logger) (*Site, error) {
 	return s, nil
 }
 
+// content is what the site serves: the page and, with a certificate, its
+// downloads.
+type content struct {
+	page []byte
+	cert *certFiles
+}
+
 func (s *Site) set(c *Config, data []byte) error {
+	cert, err := loadCertificate(c)
+	if err != nil {
+		return err
+	}
 	b, err := Render(c, s.version)
 	if err != nil {
 		return err
 	}
-	s.page.Store(&b)
+	s.content.Store(&content{page: b, cert: cert})
 	s.last = data
+	s.lastCert = certData(c)
 	return nil
+}
+
+// certData is the certificate file's content, or nil, to tell a change of
+// it on a reload.
+func certData(c *Config) []byte {
+	if c == nil || c.Certificate == nil {
+		return nil
+	}
+	b, _ := os.ReadFile(c.Certificate.File)
+	return b
 }
 
 // Reload reads the config file again and, if it changed, renders its page.
@@ -69,15 +93,16 @@ func (s *Site) Reload() bool {
 		return false
 	}
 	s.readErr = ""
-	if bytes.Equal(data, s.last) {
+	c, err := ParseConfig(data)
+	if bytes.Equal(data, s.last) && (err != nil || bytes.Equal(certData(c), s.lastCert)) {
 		return false
 	}
 	s.last = data
-	c, err := ParseConfig(data)
 	if err != nil {
 		s.log.Error("reload failed, keeping the last good page", "path", s.path, "err", err)
 		return false
 	}
+	s.lastCert = certData(c)
 	if err := s.set(c, data); err != nil {
 		s.log.Error("render failed, keeping the last good page", "path", s.path, "err", err)
 		return false
@@ -102,11 +127,13 @@ func (s *Site) Watch(ctx context.Context, interval time.Duration) {
 
 // Page returns the rendered page.
 func (s *Site) Page() []byte {
-	return *s.page.Load()
+	return s.content.Load().page
 }
 
-// Handler serves the page at / and a health check at /healthz, to GET and
-// HEAD only, and 404 for any other path.
+// Handler serves the page at /, the certificate downloads at
+// CertificatePath and ProfilePath when the config names a certificate, and
+// a health check at /healthz, to GET and HEAD only, and 404 for any other
+// path.
 func (s *Site) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -116,6 +143,23 @@ func (s *Site) Handler() http.Handler {
 		w.Header().Set("Cache-Control", "no-cache")
 		_, _ = w.Write(p)
 	})
+	download := func(ext, typ string, body func(*certFiles) []byte) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			cert := s.content.Load().cert
+			if cert == nil {
+				http.NotFound(w, r)
+				return
+			}
+			b := body(cert)
+			w.Header().Set("Content-Type", typ)
+			w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+			w.Header().Set("Content-Disposition", `attachment; filename="`+cert.name+ext+`"`)
+			w.Header().Set("Cache-Control", "no-cache")
+			_, _ = w.Write(b)
+		}
+	}
+	mux.HandleFunc("GET "+CertificatePath, download(".crt", certificateType, func(c *certFiles) []byte { return c.pem }))
+	mux.HandleFunc("GET "+ProfilePath, download(".mobileconfig", profileType, func(c *certFiles) []byte { return c.profile }))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")

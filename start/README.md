@@ -52,6 +52,10 @@ commands:                      # optional: shell commands, after the links
 | `commands` | no | shell commands, shown after the links |
 | `commands[].title` | yes | the command's heading |
 | `commands[].description` | no | one line about the command |
+| `certificate` | no | the cluster's root certificate, offered for download (below) |
+| `certificate.title` | yes | its name on the page and in the profile |
+| `certificate.description` | no | one line about it |
+| `certificate.file` | yes | the absolute path of a PEM file of CA certificates only, such as a mounted trust bundle |
 | `commands[].command` | yes | the command's text, shown as given, without its trailing line endings |
 
 The page has one section for each group that has a link: first those that
@@ -70,6 +74,24 @@ The file is read strictly: a field it does not know, a key given twice, a
 value of the wrong type, a link without a title or URL, a command without a title or text, a URL that is not
 `https`, and a group named twice in `groups` are each an error, and every
 error in the file is reported at once.
+
+## Certificate
+
+With `certificate`, the page has a `Certificate` section that links two
+downloads of the file's certificates, and steps to trust them:
+
+| Path | Answer |
+| --- | --- |
+| `/ca.crt` | the certificates in PEM, `application/x-x509-ca-cert` |
+| `/ca.mobileconfig` | an unsigned Apple configuration profile with a `com.apple.security.root` payload for each certificate, `application/x-apple-aspen-config` |
+
+Safari on iPhone and iPad offers to install the profile from Settings.
+iOS trusts the root for TLS only once it is turned on under Settings >
+General > About > Certificate Trust Settings, which the page says. The
+profile's identifiers and UUIDs are made from the certificates, so a second
+install replaces the first. The file is read with the data file, and again
+when it changes; a file that holds anything but CA certificates is an error,
+as a bad data file is. Without `certificate` both paths are a 404.
 
 ## Reload
 
@@ -91,6 +113,7 @@ file, as is any other write.
 | --- | --- |
 | `/` | the page, `text/html` |
 | `/healthz` | `ok`, for the liveness and readiness probes |
+| `/ca.crt`, `/ca.mobileconfig` | the certificate downloads, with `certificate` (Certificate) |
 | anything else | 404 |
 
 Each takes `GET` and `HEAD` only; any other method is a 405. Every
