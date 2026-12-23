@@ -3,10 +3,7 @@
 The small container images the Holos platform runs itself, each built from a
 directory of its own in this repository, and released, signed, by this
 repository's Release workflow,
-[`.github/workflows/release.yaml`](.github/workflows/release.yaml). It follows
-the release process of
-[holos-run/machines-api-release](https://github.com/holos-run/machines-api-release),
-with the same maintainer and co-signing keys and a cosign key of its own.
+[`.github/workflows/release.yaml`](.github/workflows/release.yaml).
 
 | Image | Directory | What it is |
 | --- | --- | --- |
@@ -201,14 +198,38 @@ than root, and a row in the table above.
 
 ## One-time setup
 
-Made once by an organization owner. The maintainer keys and the Holos project
-co-signing key are those of holos-run/machines-api-release, made by its
-One-time setup, step 1. The cosign key pair is this repository's own, made
-as that README's step 2 says: `cosign generate-key-pair`, then
-`gpg --local-user "$(cat signing-keys/cosigning.fpr)" --armor --detach-sign
---output cosign.pub.asc cosign.pub`, and `cosign.pub` and `cosign.pub.asc`
-committed to `signing-keys/` through a reviewed pull request. Work in a directory outside any repository, and
-delete the working copies of the secret keys when the secrets are stored.
+Made once by an organization owner, on a machine that holds the owner's key
+9367030A05E132E6. Work in a directory outside any repository, keep the secret
+keys and their passphrases offline, and delete the working copies when the
+secrets are stored.
+
+The keys came first:
+
+- **The Holos project co-signing key.** gpg asks for a passphrase for the new
+  key; choose a long random one. Keep the revocation certificate that gpg
+  writes to `~/.gnupg/openpgp-revocs.d/$FPR.rev` offline too. Do not export
+  `cosigning.asc` with `export-minimal`: that drops the certification.
+
+  ```sh
+  gpg --quick-gen-key "Holos Project (Co-Signing Key) <co-signing-key@holos.run>" ed25519 sign never
+  FPR="$(gpg --with-colons --list-keys "co-signing-key@holos.run" | awk -F: '$1=="fpr"{print $10; exit}')"
+  gpg --local-user 9367030A05E132E6 --quick-sign-key "$FPR"
+  gpg --armor --export-options export-clean --export "$FPR" > cosigning.asc
+  echo "$FPR" > cosigning.fpr
+  gpg --armor --export-secret-keys "$FPR" > cosigning.secret.asc
+  ```
+
+- **The cosign key pair**, with a long random password, its public key signed
+  with the co-signing key:
+
+  ```sh
+  cosign generate-key-pair
+  gpg --local-user "$FPR" --armor --detach-sign --output cosign.pub.asc cosign.pub
+  ```
+
+Commit `cosigning.asc`, `cosigning.fpr`, `cosign.pub` and `cosign.pub.asc` to
+`signing-keys/` through a reviewed pull request. Never commit `cosign.key` or
+`cosigning.secret.asc`.
 
 1. **Environment.** Create `release`, deployable from main only:
 
@@ -228,8 +249,7 @@ delete the working copies of the secret keys when the secrets are stored.
    unattended; without one, anyone who can push to main can publish.
 
 2. **Secrets.** `release` holds only the four signing secrets: the co-signing
-   key and its passphrase, as in holos-run/machines-api-release, and this
-   repository's own cosign key and its password:
+   key and its passphrase, and the cosign key and its password:
 
    ```sh
    gh secret set HOLOS_COSIGNING_GPG_KEY --env release -R "$R" < cosigning.secret.asc
@@ -293,9 +313,9 @@ delete the working copies of the secret keys when the secrets are stored.
 To add or retire a maintainer, commit the ASCII-armored public key to
 `signing-keys/maintainers/` as `<key ID>.asc`
 (`gpg --armor --export-options export-minimal --export <key ID>`), or remove
-it, through a reviewed pull request. The maintainer keys and the co-signing key in
-`signing-keys/` are those of holos-run/machines-api-release; replace one in
-both repositories together. The cosign key is this repository's alone.
+it, through a reviewed pull request. The co-signing key is the
+Holos project's, and also signed the releases of the archived
+holos-run/machines-api-release. The cosign key is this repository's alone.
 
 ## License
 

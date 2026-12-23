@@ -169,8 +169,8 @@ func TestExample(t *testing.T) {
 	if err != nil {
 		t.Fatalf("example.yaml: %v", err)
 	}
-	if len(c.Links) != 9 {
-		t.Errorf("example.yaml has %d links, want 9", len(c.Links))
+	if len(c.Links) != 8 {
+		t.Errorf("example.yaml has %d links, want 8", len(c.Links))
 	}
 	if len(c.Commands) != 2 {
 		t.Errorf("example.yaml has %d commands, want 2", len(c.Commands))
