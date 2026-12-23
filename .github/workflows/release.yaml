@@ -546,8 +546,7 @@ jobs:
       # registry's answer for the tag is checked against it, digests is
       # written from it, and cosign signs it. digests is then signed with the
       # co-signing key, imported again into a keyring of its own, and every
-      # signature is verified with the public keys here. The cosign commands
-      # are those of holos-run/machines-api-release; change them together.
+      # signature is verified with the public keys here.
       - name: push and sign
         env:
           IMAGE: ${{ inputs.image }}
